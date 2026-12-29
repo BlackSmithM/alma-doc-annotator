@@ -2,6 +2,8 @@
 
 > [English](./README.md) | **简体中文**
 
+![Alma Doc Annotator 预览图](./assets/preview.png)
+
 专为 [Alma](https://alma.now) 打造的侧边栏文档预览与批注插件，支持直接在右侧面板预览 **PPT / Word / Excel / PDF / CSV / Markdown**，像 ChatGPT 预览批注一样划词、框选或选中单元格添加修改意见，并支持**单条立即发送**或**多条批量统一发送**给当前对话的 AI 执行修改。
 
 底层文档解析引擎完全采用 **[Blood](https://github.com/anomalyco/blood) (`v0.0.26`) 原生 ARM64 编译（仅 898 KB）**，**零 Python 依赖**，实现超大 Excel / Word 零冷启动解析，以及 PPT / PDF 首屏优先 + 按需单页渲染。

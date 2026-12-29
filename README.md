@@ -2,6 +2,8 @@
 
 > **English** | [简体中文](./README_CN.md)
 
+![Alma Doc Annotator Preview](./assets/preview.png)
+
 A custom [Alma](https://alma.now) plugin for previewing **PowerPoint, Word, Excel, PDF, CSV, and Markdown** files directly in Alma's side panel, highlighting or box-selecting content to leave inline annotations, and sending single or batched revision notes straight to your active AI chat.
 
 Built with a **native ARM64 [Blood](https://github.com/anomalyco/blood) engine (`898 KB`)** — zero Python dependency, zero-cold-start streaming DOCX/XLSX parsing, and first-page priority lazy rendering for large slide decks.
