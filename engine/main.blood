@@ -1,0 +1,127 @@
+namespace doc_engine
+
+priv fn parse_text_file(meta: FileMeta) -> str needs { std.sys.Fs } {
+    let raw = match try std.sys.Fs.read(meta.path) {
+        .Ok(b) => b
+        .Err(_) => return make_error_json("读取文本文件失败: ${meta.path}")
+    }
+    let text = decode_utf8_lossy(strip_utf8_bom(raw))
+    let all_lines = text.lines()
+    let total_lines = all_lines.len()
+    let max_lines: u64 = 2000
+    let truncated = total_lines > max_lines
+    let lines = if truncated { all_lines.slice(0, max_lines) } else { all_lines }
+
+    std.json.encode(TextResp {
+        ok: true
+        path: meta.path.clone()
+        name: meta.name.clone()
+        ext: meta.ext.clone()
+        size: meta.size
+        sig: meta.sig.clone()
+        kind: "text"
+        line_count: total_lines
+        lines: move lines
+        truncated
+    })
+}
+
+priv fn is_text_ext(ext: str) -> bool {
+    ext == ".md" || ext == ".markdown" || ext == ".txt" || ext == ".json" ||
+    ext == ".yaml" || ext == ".yml" || ext == ".py" || ext == ".ts" ||
+    ext == ".js" || ext == ".html" || ext == ".css" || ext == ".blood" ||
+    ext == ".go" || ext == ".rs"
+}
+
+priv fn handle_parse(file_path: str, cache_root: str, soffice_path: str, render_mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, PdfNative } {
+    let resolved = (try std.sys.Fs.resolve(file_path)).unwrap_or(file_path.clone())
+    let st = match try std.sys.Fs.stat(resolved) {
+        .Ok(s) => s
+        .Err(_) => return make_error_json("文件不存在: $resolved")
+    }
+    if !(st.kind is .File) {
+        return make_error_json("目标不是文件: $resolved")
+    }
+
+    let name = file_basename(resolved)
+    let ext = file_ext_lower(name)
+    let sig = file_signature(resolved, st.len, st.modified.ns)
+    let cache_dir = std.path.join(cache_root, sig)
+
+    let meta = FileMeta {
+        path: resolved
+        name
+        ext: ext.clone()
+        size: st.len
+        sig: sig.clone()
+    }
+
+    if ext == ".pptx" || ext == ".ppt" {
+        return parse_office_pages_file(meta, "ppt", cache_dir, soffice_path, ext == ".pptx")
+    }
+    if ext == ".pdf" {
+        return render_pdf_init_json(meta, "pdf", meta.path.clone(), cache_dir)
+    }
+    if ext == ".docx" {
+        if render_mode == "visual" {
+            return parse_office_pages_file(meta, "docx-visual", cache_dir, soffice_path, false)
+        }
+        return parse_docx_file(meta)
+    }
+    if ext == ".doc" {
+        return parse_office_pages_file(meta, "doc", cache_dir, soffice_path, false)
+    }
+    if ext == ".xlsx" || ext == ".xlsm" {
+        return parse_xlsx_file(meta)
+    }
+    if ext == ".csv" {
+        return parse_csv_file(meta, false)
+    }
+    if ext == ".tsv" {
+        return parse_csv_file(meta, true)
+    }
+    if is_text_ext(ext) {
+        return parse_text_file(meta)
+    }
+
+    make_error_json("暂不支持的文件格式: $ext")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { PdfNative } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            let _ = try std.sys.Stdio.write_out(make_error_json("Usage: doc_engine parse <file> <cacheRoot> [soffice] [mode] | page <pdfPath> <cacheDir> <pageNum>"))
+            return 1
+        }
+
+        let cmd = args[0]
+        let out = if cmd == "parse" {
+            if args.len() < 3 {
+                make_error_json("Usage: doc_engine parse <file> <cacheRoot> [soffice] [mode]")
+            } else {
+                let soffice = if args.len() >= 4 { args[3] } else { "" }
+                let mode = if args.len() >= 5 { args[4] } else { "auto" }
+                handle_parse(args[1], args[2], soffice, mode)
+            }
+        } else if cmd == "page" {
+            if args.len() < 4 {
+                make_error_json("Usage: doc_engine page <pdfPath> <cacheDir> <pageNum>")
+            } else {
+                let pn_opt: Option<u64> = try std.num.parse_u64(args[3])
+                match pn_opt {
+                    .Some(pn) if pn >= 1 => render_single_page_json(args[1], args[2], pn)
+                    _ => make_error_json("无效页码: ${args[3]}")
+                }
+            }
+        } else {
+            // Backward-compatible direct invocation: doc_engine <file> <cacheRoot> [soffice] [mode]
+            let soffice = if args.len() >= 3 { args[2] } else { "" }
+            let mode = if args.len() >= 4 { args[3] } else { "auto" }
+            handle_parse(args[0], args[1], soffice, mode)
+        }
+
+        let _ = try std.sys.Stdio.write_out(out)
+        0
+    }
+}

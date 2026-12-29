@@ -1,0 +1,76 @@
+{
+  "id": "doc-annotator",
+  "name": "文档预览与批注 (Doc Annotator)",
+  "version": "2.0.0",
+  "description": "基于 Blood 原生编译引擎的 Alma 侧边栏文档预览与批注插件（零 Python 依赖、DOCX/XLSX 零冷启动、PPT/PDF 首屏按需渲染），支持划词/框选/选单元格添加批注并单条或批量发送修改。",
+  "author": "BlackSmithM",
+  "license": "MIT",
+  "homepage": "https://github.com/BlackSmithM/alma-doc-annotator",
+  "repository": "https://github.com/BlackSmithM/alma-doc-annotator",
+  "keywords": [
+    "alma",
+    "plugin",
+    "document",
+    "preview",
+    "annotation",
+    "pptx",
+    "docx",
+    "xlsx",
+    "pdf",
+    "blood"
+  ],
+  "main": "main.ts",
+  "engines": {
+    "alma": ">=0.1.0"
+  },
+  "type": ["tool", "ui"],
+  "permissions": [
+    "tools:register",
+    "filesystem:read",
+    "shell:execute",
+    "chat:read",
+    "notifications"
+  ],
+  "activationEvents": ["onStartup"],
+  "contributes": {
+    "tools": [
+      {
+        "id": "open_document",
+        "name": "Open Document Preview",
+        "description": "在右侧文档批注面板中打开或刷新指定路径的 Office/PDF/Markdown 文件，方便用户直接预览和批注。"
+      },
+      {
+        "id": "get_annotations",
+        "name": "Get Pending Annotations",
+        "description": "读取当前文档或指定路径下尚未处理的批注列表。"
+      },
+      {
+        "id": "resolve_annotations",
+        "name": "Resolve Annotations",
+        "description": "在按批注完成修改后，将对应批注标记为已处理并刷新预览面板。"
+      }
+    ],
+    "commands": [
+      {
+        "id": "openPanel",
+        "title": "打开文档预览与批注面板",
+        "category": "Doc Annotator"
+      },
+      {
+        "id": "openFile",
+        "title": "打开指定文档进行预览与批注",
+        "category": "Doc Annotator"
+      }
+    ],
+    "configuration": {
+      "title": "文档预览与批注设置",
+      "properties": {
+        "sofficePath": {
+          "type": "string",
+          "default": "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+          "description": "LibreOffice soffice 可执行文件路径，用于 PPTX/DOCX 视觉模式转 PDF"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+Package {
+    name: "doc_engine"
+    version: "0.1.0"
+    entry: "doc_engine.main"
+    deps: [
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "csv", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["doc_pdf_init", "doc_pdf_render_page"]
+        macos: Link {
+            c_sources: ["pdf_bridge.m"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            frameworks: ["Foundation", "CoreGraphics", "ImageIO", "PDFKit", "AppKit"]
+        }
+    }
+}

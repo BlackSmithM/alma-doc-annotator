@@ -1,0 +1,250 @@
+namespace doc_engine
+
+@derive(std.Json)
+pub struct ErrorResp {
+    pub ok: bool = false
+    pub error: str
+}
+
+@derive(std.Json)
+pub struct DocxCell {
+    pub row: u64
+    pub col: u64
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct DocxBlock {
+    pub id: str
+    @std.Json(rename: "type")
+    pub block_type: str
+    pub level: u64 = 0
+    pub index: u64
+    pub section: str
+    pub align: str = ""
+    pub text: str = ""
+    pub html: str = ""
+    pub rows: Vec<Vec<DocxCell>> = []
+}
+
+@derive(std.Json)
+pub struct DocxResp {
+    pub ok: bool = true
+    pub path: str
+    pub name: str
+    pub ext: str
+    pub size: u64
+    pub sig: str
+    pub kind: str = "docx"
+    @std.Json(rename: "blockCount")
+    pub block_count: u64
+    pub blocks: Vec<DocxBlock>
+}
+
+@derive(std.Json)
+pub struct SheetData {
+    pub name: str
+    pub headers: Vec<str>
+    pub rows: Vec<Vec<str>>
+    @std.Json(rename: "rowCount")
+    pub row_count: u64
+    @std.Json(rename: "colCount")
+    pub col_count: u64
+    @std.Json(rename: "totalRows")
+    pub total_rows: u64
+    @std.Json(rename: "truncatedRows")
+    pub truncated_rows: bool
+    @std.Json(rename: "truncatedCols")
+    pub truncated_cols: bool
+}
+
+@derive(std.Json)
+pub struct SheetResp {
+    pub ok: bool = true
+    pub path: str
+    pub name: str
+    pub ext: str
+    pub size: u64
+    pub sig: str
+    pub kind: str = "sheet"
+    pub sheets: Vec<SheetData>
+}
+
+@derive(std.Json)
+pub struct TextResp {
+    pub ok: bool = true
+    pub path: str
+    pub name: str
+    pub ext: str
+    pub size: u64
+    pub sig: str
+    pub kind: str = "text"
+    @std.Json(rename: "lineCount")
+    pub line_count: u64
+    pub lines: Vec<str>
+    pub truncated: bool
+}
+
+@derive(std.Json)
+pub struct SlideFallback {
+    pub page: u64
+    pub texts: Vec<str>
+}
+
+@derive(std.Json)
+pub struct PptxFallbackResp {
+    pub ok: bool = true
+    pub path: str
+    pub name: str
+    pub ext: str
+    pub size: u64
+    pub sig: str
+    pub kind: str = "pptx-text"
+    pub warning: str
+    pub slides: Vec<SlideFallback>
+}
+
+pub struct FileMeta {
+    pub path: str
+    pub name: str
+    pub ext: str
+    pub size: u64
+    pub sig: str
+}
+
+pub fn make_error_json(msg: str) -> str {
+    std.json.encode(ErrorResp { ok: false, error: msg.clone() })
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn file_basename(p: str) -> str {
+    let raw = std.bytes.of_str(p)
+    let last_slash: Option<u64> = .None
+    for i in 0..raw.len() {
+        if raw[i] == '/' {
+            last_slash = .Some(i)
+        }
+    }
+    if last_slash is .Some(idx) {
+        if idx + 1 < p.len() {
+            return p[idx + 1..p.len()].clone()
+        }
+    }
+    p.clone()
+}
+
+pub fn file_ext_lower(name: str) -> str {
+    let raw = std.bytes.of_str(name)
+    let last_dot: Option<u64> = .None
+    for i in 0..raw.len() {
+        if raw[i] == '.' {
+            last_dot = .Some(i)
+        }
+    }
+    if last_dot is .Some(idx) {
+        let sub = name[idx..name.len()].clone()
+        return ascii_lower(sub)
+    }
+    ""
+}
+
+pub fn file_signature(resolved_path: str, size: u64, mtime_ns: i64) -> str {
+    let key = "blood-v3|$resolved_path|$size|$mtime_ns"
+    let digest = std.crypto.sha256(std.bytes.of_str(key))
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..8 {
+        let b = digest[i].to_u64()
+        out.push_byte(std.enc.hex_digit_lower((b >> 4) & 15))
+        out.push_byte(std.enc.hex_digit_lower(b & 15))
+    }
+    out.to_str() ?? "0000000000000000"
+}
+
+pub fn html_escape(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 16)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else if b == '\n' {
+            out.push_str("<br>")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn col_letter(idx_one_based: u64) -> str {
+    let rev: Vec<u8> = []
+    let n = idx_one_based
+    let base_a: u8 = 'A'
+    while n > 0 {
+        let rem = (n - 1) % 26
+        n = (n - 1) / 26
+        rev.push((base_a.to_u64() + rem).to_u8())
+    }
+    let out = std.bytes.Bytes.with_capacity(rev.len())
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() ?? "A"
+}
+
+pub fn zip_read_options() -> zip.Options {
+    zip.Options {
+        max_entries: 65_536
+        max_archive_bytes: 536_870_912
+        max_entry_bytes: 268_435_456
+        max_inflated_bytes: 536_870_912
+        max_inflate_bytes: 268_435_456
+    }
+}
+
+pub fn decode_utf8_lossy(data: [u8]) -> str {
+    if (try std.text.from_utf8_slice(data)) is .Ok(s) {
+        return s
+    }
+    // Strip UTF-8 BOM or replace invalid bytes safely
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    for i in 0..data.len() {
+        let b = data[i]
+        if b < 128 {
+            out.push_byte(b)
+        } else {
+            out.push_byte('?')
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn strip_utf8_bom(data: [u8]) -> [u8] {
+    if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
+        return data[3..data.len()]
+    }
+    data
+}

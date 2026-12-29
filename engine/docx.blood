@@ -1,0 +1,373 @@
+namespace doc_engine
+
+priv fn guess_image_mime(zip_path: str) -> str {
+    let lower = ascii_lower(zip_path)
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
+    if lower.ends_with(".gif") { return "image/gif" }
+    if lower.ends_with(".webp") { return "image/webp" }
+    if lower.ends_with(".svg") { return "image/svg+xml" }
+    "image/png"
+}
+
+priv fn heading_level_from_style(style_val: str) -> u64 {
+    let lower = ascii_lower(style_val)
+    if lower == "title" || lower == "标题" {
+        return 1
+    }
+    let is_heading = lower.starts_with("heading") || style_val.starts_with("标题") || lower.starts_with("toc") == false && lower.contains("heading")
+    if !is_heading {
+        return 0
+    }
+    let raw = std.bytes.of_str(style_val)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b >= '1' && b <= '6' {
+            return (b - '0').to_u64()
+        }
+    }
+    1
+}
+
+priv fn truncate_str_chars(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(max_bytes)
+    s[0..cut].clone()
+}
+
+priv fn load_docx_images(archive: zip.Archive, opts: zip.Options) -> Map<str, str> {
+    let img_map: Map<str, str> = Map.new()
+    let rel_res = try archive.bytes("word/_rels/document.xml.rels", opts)
+    let .Ok(rel_bytes) = rel_res else { return img_map }
+
+    let scanner = xml.Scanner.new()
+    scanner.push(rel_bytes)
+    scanner.finish()
+
+    loop {
+        let step = try scanner.next()
+        let tok = match step {
+            .Ok(.Token { token }) => token
+            _ => break
+        }
+        let buf = scanner.buffer()
+        if (tok.kind is .StartTag || tok.kind is .EmptyTag) && tok.named(buf, "Relationship") {
+            let rel_type = if tok.attr(buf, "Type") is .Some(a) { a.value(buf) } else { "" }
+            if !rel_type.contains("image") {
+                continue
+            }
+            if tok.attr(buf, "Id") is .Some(id_a) {
+                if tok.attr(buf, "Target") is .Some(tgt_a) {
+                    let rid = id_a.value(buf)
+                    let target = tgt_a.value(buf)
+                    let zip_key = if target.starts_with("/") {
+                        target[1..target.len()].clone()
+                    } else if target.starts_with("word/") {
+                        target.clone()
+                    } else {
+                        "word/$target"
+                    }
+                    if (try archive.bytes(zip_key, opts)) is .Ok(img_bytes) {
+                        if img_bytes.len() <= 1_500_000 {
+                            let mime = guess_image_mime(zip_key)
+                            let b64 = std.enc.base64_str(img_bytes, .Standard)
+                            img_map.insert(move rid, "data:$mime;base64,$b64")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    img_map
+}
+
+pub fn parse_docx_file(meta: FileMeta) -> str needs { std.sys.Fs } {
+    let raw = try std.sys.Fs.read(meta.path)
+    let data = match raw {
+        .Ok(v) => v
+        .Err(_) => return make_error_json("读取 Word 文件失败: ${meta.path}")
+    }
+    let opts = zip_read_options()
+    let arc_res = try zip.Archive.from_bytes_with(data, opts)
+    let archive = match arc_res {
+        .Ok(a) => a
+        .Err(_) => return make_error_json("DOCX ZIP 结构解析失败")
+    }
+
+    let doc_res = try archive.bytes("word/document.xml", opts)
+    let doc_bytes = match doc_res {
+        .Ok(b) => b
+        .Err(_) => return make_error_json("DOCX 缺少 word/document.xml")
+    }
+
+    let img_map = load_docx_images(archive, opts)
+
+    let blocks: Vec<DocxBlock> = []
+    let current_section = "正文"
+    let para_idx: u64 = 0
+    let table_idx: u64 = 0
+
+    let in_body = false
+    let tbl_depth: u64 = 0
+    let in_para = false
+    let para_level: u64 = 0
+    let para_align = ""
+    let para_text = std.bytes.Bytes.new()
+    let para_html = std.bytes.Bytes.new()
+    let has_img = false
+
+    let in_run = false
+    let run_bold = false
+    let run_italic = false
+    let in_t = false
+    let run_text = std.bytes.Bytes.new()
+
+    // Table state (top-level tables)
+    let cur_table_rows: Vec<Vec<DocxCell>> = []
+    let cur_tr_cells: Vec<DocxCell> = []
+    let in_tr = false
+    let in_tc = false
+    let cur_tc_row: u64 = 0
+    let cur_tc_col: u64 = 0
+    let cur_tc_text = std.bytes.Bytes.new()
+
+    let scanner = xml.Scanner.new()
+    scanner.push(doc_bytes)
+    scanner.finish()
+
+    loop {
+        let step = try scanner.next()
+        let tok = match step {
+            .Ok(.Token { token }) => token
+            _ => break
+        }
+        let buf = scanner.buffer()
+
+        match tok.kind {
+            .StartTag => {
+                if tok.named(buf, "body") {
+                    in_body = true
+                } else if !in_body {
+                    continue
+                } else if tok.named(buf, "tbl") {
+                    tbl_depth += 1
+                    if tbl_depth == 1 {
+                        cur_table_rows = []
+                        cur_tc_row = 0
+                    }
+                } else if tbl_depth == 1 && tok.named(buf, "tr") {
+                    in_tr = true
+                    cur_tc_row += 1
+                    cur_tc_col = 0
+                    cur_tr_cells = []
+                } else if tbl_depth == 1 && in_tr && tok.named(buf, "tc") {
+                    in_tc = true
+                    cur_tc_col += 1
+                    cur_tc_text.clear()
+                } else if tbl_depth == 0 && tok.named(buf, "p") {
+                    in_para = true
+                    para_level = 0
+                    para_align = ""
+                    para_text.clear()
+                    para_html.clear()
+                    has_img = false
+                } else if tbl_depth == 0 && in_para && tok.named(buf, "r") {
+                    in_run = true
+                    run_bold = false
+                    run_italic = false
+                    run_text.clear()
+                } else if tbl_depth == 0 && in_run && tok.named(buf, "b") {
+                    let off = if tok.attr(buf, "val") is .Some(a) {
+                        let v = ascii_lower(a.value(buf))
+                        v == "0" || v == "false"
+                    } else {
+                        false
+                    }
+                    if !off { run_bold = true }
+                } else if tbl_depth == 0 && in_run && tok.named(buf, "i") {
+                    let off = if tok.attr(buf, "val") is .Some(a) {
+                        let v = ascii_lower(a.value(buf))
+                        v == "0" || v == "false"
+                    } else {
+                        false
+                    }
+                    if !off { run_italic = true }
+                } else if tok.named(buf, "t") {
+                    if (tbl_depth == 0 && in_run) || (tbl_depth >= 1 && in_tc) {
+                        in_t = true
+                    }
+                } else if tbl_depth == 0 && in_para && tok.named(buf, "blip") {
+                    let rid_opt: Option<str> = if tok.attr_qualified(buf, "r:embed") is .Some(a) {
+                        .Some(a.value(buf))
+                    } else if tok.attr(buf, "embed") is .Some(a) {
+                        .Some(a.value(buf))
+                    } else {
+                        .None
+                    }
+                    if rid_opt is .Some(rid) {
+                        if img_map.get_cloned(rid) is .Some(uri) {
+                            para_html.push_str("<img class=\"doc-img\" src=\"$uri\" alt=\"embedded image\" />")
+                            has_img = true
+                        }
+                    }
+                }
+            }
+            .EmptyTag => {
+                if !in_body { continue }
+                if tbl_depth == 0 && in_para {
+                    if tok.named(buf, "pStyle") {
+                        if tok.attr(buf, "val") is .Some(a) {
+                            para_level = heading_level_from_style(a.value(buf))
+                        }
+                    } else if tok.named(buf, "jc") {
+                        if tok.attr(buf, "val") is .Some(a) {
+                            let v = ascii_lower(a.value(buf))
+                            if v == "center" || v == "right" {
+                                para_align = v
+                            }
+                        }
+                    } else if in_run && tok.named(buf, "b") {
+                        let off = if tok.attr(buf, "val") is .Some(a) {
+                            let v = ascii_lower(a.value(buf))
+                            v == "0" || v == "false"
+                        } else {
+                            false
+                        }
+                        if !off { run_bold = true }
+                    } else if in_run && tok.named(buf, "i") {
+                        let off = if tok.attr(buf, "val") is .Some(a) {
+                            let v = ascii_lower(a.value(buf))
+                            v == "0" || v == "false"
+                        } else {
+                            false
+                        }
+                        if !off { run_italic = true }
+                    } else if in_run && tok.named(buf, "br") {
+                        run_text.push_byte('\n')
+                    } else if tok.named(buf, "blip") {
+                        let rid_opt: Option<str> = if tok.attr_qualified(buf, "r:embed") is .Some(a) {
+                            .Some(a.value(buf))
+                        } else if tok.attr(buf, "embed") is .Some(a) {
+                            .Some(a.value(buf))
+                        } else {
+                            .None
+                        }
+                        if rid_opt is .Some(rid) {
+                            if img_map.get_cloned(rid) is .Some(uri) {
+                                para_html.push_str("<img class=\"doc-img\" src=\"$uri\" alt=\"embedded image\" />")
+                                has_img = true
+                            }
+                        }
+                    }
+                } else if tbl_depth >= 1 && in_tc && tok.named(buf, "br") {
+                    cur_tc_text.push_byte('\n')
+                }
+            }
+            .EndTag => {
+                if tok.named(buf, "body") {
+                    in_body = false
+                } else if tok.named(buf, "t") {
+                    in_t = false
+                } else if tbl_depth == 0 && in_run && tok.named(buf, "r") {
+                    in_run = false
+                    let raw_run = run_text.to_str() ?? ""
+                    if !raw_run.is_empty() {
+                        para_text.push_str(raw_run)
+                        let esc = html_escape(raw_run)
+                        let styled = if run_bold && run_italic {
+                            "<strong><em>$esc</em></strong>"
+                        } else if run_bold {
+                            "<strong>$esc</strong>"
+                        } else if run_italic {
+                            "<em>$esc</em>"
+                        } else {
+                            esc
+                        }
+                        para_html.push_str(styled)
+                    }
+                    run_text.clear()
+                } else if tbl_depth == 0 && in_para && tok.named(buf, "p") {
+                    in_para = false
+                    let txt = (para_text.to_str() ?? "").trim()
+                    let h = para_html.to_str() ?? ""
+                    if !txt.is_empty() || has_img {
+                        para_idx += 1
+                        if para_level > 0 && !txt.is_empty() {
+                            current_section = truncate_str_chars(txt.clone(), 120)
+                        }
+                        let btype = if para_level > 0 { "heading" } else { "paragraph" }
+                        let final_html = if h.is_empty() { html_escape(txt.clone()) } else { h }
+                        blocks.push(DocxBlock {
+                            id: "p-$para_idx"
+                            block_type: btype
+                            level: para_level
+                            index: para_idx
+                            section: current_section.clone()
+                            align: para_align.clone()
+                            text: move txt
+                            html: move final_html
+                            rows: []
+                        })
+                    }
+                } else if tbl_depth >= 1 && tok.named(buf, "p") && in_tc {
+                    if !cur_tc_text.is_empty() {
+                        cur_tc_text.push_byte('\n')
+                    }
+                } else if tbl_depth == 1 && in_tc && tok.named(buf, "tc") {
+                    in_tc = false
+                    let cell_txt = (cur_tc_text.to_str() ?? "").trim()
+                    cur_tr_cells.push(DocxCell {
+                        row: cur_tc_row
+                        col: cur_tc_col
+                        text: move cell_txt
+                    })
+                    cur_tc_text.clear()
+                } else if tbl_depth == 1 && in_tr && tok.named(buf, "tr") {
+                    in_tr = false
+                    let row_cells = std.mem.take(mut cur_tr_cells)
+                    cur_table_rows.push(move row_cells)
+                } else if tbl_depth > 0 && tok.named(buf, "tbl") {
+                    if tbl_depth == 1 {
+                        table_idx += 1
+                        let trows = std.mem.take(mut cur_table_rows)
+                        blocks.push(DocxBlock {
+                            id: "t-$table_idx"
+                            block_type: "table"
+                            level: 0
+                            index: table_idx
+                            section: current_section.clone()
+                            align: ""
+                            text: ""
+                            html: ""
+                            rows: move trows
+                        })
+                    }
+                    tbl_depth -= 1
+                }
+            }
+            .Text | .Cdata => {
+                if in_t {
+                    if tbl_depth == 0 && in_run {
+                        xml.decode_into(tok.content(buf), mut run_text)
+                    } else if tbl_depth >= 1 && in_tc {
+                        xml.decode_into(tok.content(buf), mut cur_tc_text)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    std.json.encode(DocxResp {
+        ok: true
+        path: meta.path.clone()
+        name: meta.name.clone()
+        ext: meta.ext.clone()
+        size: meta.size
+        sig: meta.sig.clone()
+        kind: "docx"
+        block_count: blocks.len()
+        blocks: move blocks
+    })
+}

@@ -1,0 +1,194 @@
+namespace doc_engine
+
+extern service PdfNative {
+    fn doc_pdf_init(pdf_path: std.ffi.CStr, cache_dir: std.ffi.CStr, out_json: std.ffi.CStr, max_pages: i32) -> i32 = "doc_pdf_init"
+    fn doc_pdf_render_page(pdf_path: std.ffi.CStr, cache_dir: std.ffi.CStr, page_num: i32, out_json: std.ffi.CStr) -> i32 = "doc_pdf_render_page"
+}
+
+priv fn find_soffice(configured: str) -> Option<str> needs { std.sys.Fs } {
+    if !configured.is_empty() && (std.sys.Fs.exists(configured) ?? false) {
+        return .Some(configured.clone())
+    }
+    let candidates = [
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        "/opt/homebrew/bin/soffice"
+        "/usr/local/bin/soffice"
+    ]
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        if std.sys.Fs.exists(c) ?? false {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn ensure_pdf_via_libreoffice(src_path: str, ext: str, cache_dir: str, soffice_hint: str, sig: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let pdf_path = std.path.join(cache_dir, "rendered.pdf")
+    if (std.sys.Fs.exists(pdf_path) ?? false) {
+        if (try std.sys.Fs.stat(pdf_path)) is .Ok(st) {
+            if st.len > 0 {
+                return .Ok(pdf_path)
+            }
+        }
+    }
+
+    let .Some(soffice) = find_soffice(soffice_hint) else {
+        return .Err("未找到 LibreOffice (soffice)，无法进行视觉高保真渲染")
+    }
+
+    let _ = try std.sys.Fs.make_dir_all(cache_dir)
+
+    // Clean ASCII-only temp directory without spaces so LibreOffice ReadWriteAccess never crashes
+    let pid = std.sys.Process.pid()
+    let work_tmp = "/tmp/alma_lo_${sig}_${pid}"
+    let profile_dir = "$work_tmp/profile"
+    let out_dir = "$work_tmp/out"
+    let _ = try std.sys.Fs.make_dir_all(profile_dir)
+    let _ = try std.sys.Fs.make_dir_all(out_dir)
+
+    let src_copy = "$work_tmp/input$ext"
+    let src_bytes = match try std.sys.Fs.read(src_path) {
+        .Ok(b) => b
+        .Err(_) => return .Err("复制源文件到临时目录失败")
+    }
+    if (try std.sys.Fs.write(src_copy, src_bytes)) is .Err(_) {
+        return .Err("写入临时源文件失败")
+    }
+
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let cmd = std.sys.command(soffice)
+    std.sys.arg(mut cmd, "--headless")
+    std.sys.arg(mut cmd, "--nologo")
+    std.sys.arg(mut cmd, "--nodefault")
+    std.sys.arg(mut cmd, "--nofirststartwizard")
+    std.sys.arg(mut cmd, "--norestore")
+    std.sys.arg(mut cmd, "-env:UserInstallation=file://$profile_dir")
+    std.sys.arg(mut cmd, "--convert-to")
+    std.sys.arg(mut cmd, "pdf")
+    std.sys.arg(mut cmd, "--outdir")
+    std.sys.arg(mut cmd, out_dir)
+    std.sys.arg(mut cmd, src_copy)
+    cmd.env = .Some([
+        "HOME=$home"
+        "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        "LANG=en_US.UTF-8"
+        "LC_ALL=en_US.UTF-8"
+        "TMPDIR=/tmp"
+    ])
+    std.sys.timeout(mut cmd, 180_000_000_000)
+
+    let run_res = try std.sys.Process.run_status(cmd)
+    let generated = "$out_dir/input.pdf"
+    let ok_pdf = match run_res {
+        .Ok(out) => {
+            if (std.sys.Fs.exists(generated) ?? false) {
+                true
+            } else {
+                let err_detail = if !out.stderr.is_empty() { out.stderr } else { out.stdout }
+                return .Err("LibreOffice 转换失败: $err_detail")
+            }
+        }
+        .Err(_) => return .Err("启动 LibreOffice 进程失败")
+    }
+
+    if !ok_pdf {
+        return .Err("LibreOffice 未生成 PDF 文件")
+    }
+
+    // Move generated PDF into cache_dir
+    if (try std.sys.Fs.rename(generated, pdf_path)) is .Err(_) {
+        // Cross-device fallback: read + write
+        let pdf_bytes = match try std.sys.Fs.read(generated) {
+            .Ok(b) => b
+            .Err(_) => return .Err("读取转换后的 PDF 失败")
+        }
+        if (try std.sys.Fs.write(pdf_path, pdf_bytes)) is .Err(_) {
+            return .Err("缓存 PDF 写入失败")
+        }
+    }
+
+    // Best-effort cleanup of temp work dir
+    let rm_cmd = std.sys.command("/bin/rm")
+    std.sys.arg(mut rm_cmd, "-rf")
+    std.sys.arg(mut rm_cmd, work_tmp)
+    let _ = try std.sys.Process.run_status(rm_cmd)
+
+    .Ok(pdf_path)
+}
+
+pub fn render_pdf_init_json(meta: FileMeta, source_kind: str, pdf_path: str, cache_dir: str) -> str needs { std.sys.Fs, PdfNative } {
+    let _ = try std.sys.Fs.make_dir_all(cache_dir)
+    let out_json = std.path.join(cache_dir, "_init_out.json")
+
+    let rc: i32 = provide { std.mem.Arena } {
+        let p_c = try std.ffi.CStr.from_str(pdf_path)
+        let c_c = try std.ffi.CStr.from_str(cache_dir)
+        let o_c = try std.ffi.CStr.from_str(out_json)
+        match (p_c, c_c, o_c) {
+            (.Ok(pc), .Ok(cc), .Ok(oc)) => PdfNative.doc_pdf_init(pc, cc, oc, 120)
+            _ => -99
+        }
+    }
+
+    if rc != 0 {
+        return make_error_json("原生 PDFKit 渲染失败 (code=$rc)")
+    }
+
+    let body_opt: Option<str> = try std.sys.Fs.read_text(out_json)
+    let .Some(body) = body_opt else {
+        return make_error_json("读取 PDFKit 渲染结果失败")
+    }
+    let _ = try std.sys.Fs.remove(out_json)
+
+    // Wrap the PDFKit JSON object with top-level document metadata cleanly
+    let trimmed = body.trim()
+    if !trimmed.starts_with("{") || !trimmed.ends_with("}") {
+        return make_error_json("PDFKit 输出 JSON 格式异常")
+    }
+    let inner = trimmed[1..trimmed.len()]
+    let p_json = std.json.encode(meta.path)
+    let n_json = std.json.encode(meta.name)
+    let e_json = std.json.encode(meta.ext)
+    let s_json = std.json.encode(meta.sig)
+    let sk_json = std.json.encode(source_kind)
+    "{\"ok\":true,\"kind\":\"pages\",\"sourceKind\":$sk_json,\"path\":$p_json,\"name\":$n_json,\"ext\":$e_json,\"size\":${meta.size},\"sig\":$s_json,$inner"
+}
+
+pub fn render_single_page_json(pdf_path: str, cache_dir: str, page_num: u64) -> str needs { std.sys.Fs, PdfNative } {
+    let _ = try std.sys.Fs.make_dir_all(cache_dir)
+    let out_json = std.path.join(cache_dir, "_page_${page_num}_out.json")
+
+    let rc: i32 = provide { std.mem.Arena } {
+        let p_c = try std.ffi.CStr.from_str(pdf_path)
+        let c_c = try std.ffi.CStr.from_str(cache_dir)
+        let o_c = try std.ffi.CStr.from_str(out_json)
+        match (p_c, c_c, o_c) {
+            (.Ok(pc), .Ok(cc), .Ok(oc)) => PdfNative.doc_pdf_render_page(pc, cc, page_num.to_i32(), oc)
+            _ => -99
+        }
+    }
+
+    if rc != 0 {
+        return make_error_json("按需渲染第 $page_num 页失败 (code=$rc)")
+    }
+    let body_opt: Option<str> = try std.sys.Fs.read_text(out_json)
+    let .Some(body) = body_opt else {
+        return make_error_json("读取单页渲染结果失败")
+    }
+    let _ = try std.sys.Fs.remove(out_json)
+    body
+}
+
+pub fn parse_office_pages_file(meta: FileMeta, source_kind: str, cache_dir: str, soffice_path: str, allow_pptx_fallback: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, PdfNative } {
+    match ensure_pdf_via_libreoffice(meta.path, meta.ext, cache_dir, soffice_path, meta.sig) {
+        .Ok(pdf_path) => render_pdf_init_json(meta, source_kind, pdf_path, cache_dir)
+        .Err(err_msg) => {
+            if allow_pptx_fallback {
+                parse_pptx_fallback_file(meta, err_msg)
+            } else {
+                make_error_json(err_msg)
+            }
+        }
+    }
+}

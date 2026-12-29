@@ -1,0 +1,7 @@
+.DS_Store
+*.log
+.b2-*
+cache/
+tmp/
+engine/target/
+engine/.blood/

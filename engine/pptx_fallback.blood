@@ -1,0 +1,112 @@
+namespace doc_engine
+
+priv struct SlideEntry {
+    num: u64
+    path: str
+}
+
+priv fn extract_slide_number(zip_path: str) -> Option<u64> {
+    if !zip_path.starts_with("ppt/slides/slide") || !zip_path.ends_with(".xml") {
+        return .None
+    }
+    let start: u64 = 16
+    let end = zip_path.len() - 4
+    if end <= start { return .None }
+    let digits = zip_path[start..end]
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    parsed
+}
+
+priv fn extract_slide_texts(xml_bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let scanner = xml.Scanner.new()
+    scanner.push(xml_bytes)
+    scanner.finish()
+
+    let in_p = false
+    let in_t = false
+    let p_buf = std.bytes.Bytes.new()
+
+    loop {
+        let step = try scanner.next()
+        let tok = match step {
+            .Ok(.Token { token }) => token
+            _ => break
+        }
+        let buf = scanner.buffer()
+        match tok.kind {
+            .StartTag => {
+                if tok.named(buf, "p") {
+                    in_p = true
+                    p_buf.clear()
+                } else if in_p && tok.named(buf, "t") {
+                    in_t = true
+                }
+            }
+            .EndTag => {
+                if tok.named(buf, "t") {
+                    in_t = false
+                } else if in_p && tok.named(buf, "p") {
+                    in_p = false
+                    let line = (p_buf.to_str() ?? "").trim()
+                    if !line.is_empty() {
+                        out.push(move line)
+                    }
+                    p_buf.clear()
+                }
+            }
+            .Text | .Cdata => {
+                if in_p && in_t {
+                    xml.decode_into(tok.content(buf), mut p_buf)
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn parse_pptx_fallback_file(meta: FileMeta, warning: str) -> str needs { std.sys.Fs } {
+    let raw = try std.sys.Fs.read(meta.path)
+    let data = match raw {
+        .Ok(v) => v
+        .Err(_) => return make_error_json("读取 PPTX 失败: ${meta.path}")
+    }
+    let opts = zip_read_options()
+    let arc_res = try zip.Archive.from_bytes_with(data, opts)
+    let archive = match arc_res {
+        .Ok(a) => a
+        .Err(_) => return make_error_json("PPTX ZIP 解析失败: $warning")
+    }
+
+    let entries: Vec<SlideEntry> = []
+    let all = archive.entries()
+    for i in 0..all.len() {
+        let ep = all[i].path.clone()
+        if extract_slide_number(ep) is .Some(num) {
+            entries.push(SlideEntry { num, path: move ep })
+        }
+    }
+    entries.sort_by { a, b => a.num.cmp(b.num) }
+
+    let slides: Vec<SlideFallback> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if (try archive.bytes(e.path, opts)) is .Ok(sb) {
+            let texts = extract_slide_texts(sb)
+            slides.push(SlideFallback { page: i + 1, texts: move texts })
+        }
+    }
+
+    std.json.encode(PptxFallbackResp {
+        ok: true
+        path: meta.path.clone()
+        name: meta.name.clone()
+        ext: meta.ext.clone()
+        size: meta.size
+        sig: meta.sig.clone()
+        kind: "pptx-text"
+        warning: warning.clone()
+        slides: move slides
+    })
+}

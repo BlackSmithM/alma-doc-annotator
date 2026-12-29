@@ -1,0 +1,88 @@
+namespace doc_engine
+
+pub fn parse_csv_file(meta: FileMeta, is_tsv: bool) -> str needs { std.sys.Fs } {
+    let raw = try std.sys.Fs.read(meta.path)
+    let data = match raw {
+        .Ok(v) => v
+        .Err(_) => return make_error_json("读取文件失败: ${meta.path}")
+    }
+    let slice = strip_utf8_bom(data)
+    let opts = if is_tsv { csv.Options.tsv() } else { csv.Options.rfc4180() }
+    let max_rows: u64 = 300
+    let max_cols: u64 = 40
+
+    let rows: Vec<Vec<str>> = []
+    let actual_cols: u64 = 0
+    let total_rows: u64 = 0
+    let truncated_rows = false
+    let truncated_cols = false
+
+    let cursor = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+
+    loop {
+        let step = try cursor.next_record(slice, opts, mut rec)
+        let row_opt = match step {
+            .Ok(r) => r
+            .Err(_) => break
+        }
+        let .Some(_) = row_opt else { break }
+        total_rows += 1
+        if rows.len() >= max_rows {
+            truncated_rows = true
+            continue
+        }
+        let fcount = rec.len()
+        let take_cols = if fcount > max_cols {
+            truncated_cols = true
+            max_cols
+        } else {
+            fcount
+        }
+        let row_vals: Vec<str> = []
+        for c in 0..take_cols {
+            let cell = decode_utf8_lossy(rec.field(c))
+            row_vals.push(move cell)
+        }
+        if row_vals.len() > actual_cols {
+            actual_cols = row_vals.len()
+        }
+        rows.push(move row_vals)
+    }
+
+    if actual_cols == 0 {
+        actual_cols = 1
+    }
+    let headers: Vec<str> = []
+    for c in 1..=actual_cols {
+        headers.push(col_letter(c))
+    }
+    for r in mut rows {
+        while r.len() < actual_cols {
+            r.push("")
+        }
+    }
+
+    let sheet = SheetData {
+        name: meta.name.clone()
+        headers: move headers
+        row_count: rows.len()
+        rows: move rows
+        col_count: actual_cols
+        total_rows
+        truncated_rows
+        truncated_cols
+    }
+    let sheets: Vec<SheetData> = []
+    sheets.push(move sheet)
+    std.json.encode(SheetResp {
+        ok: true
+        path: meta.path.clone()
+        name: meta.name.clone()
+        ext: meta.ext.clone()
+        size: meta.size
+        sig: meta.sig.clone()
+        kind: "sheet"
+        sheets: move sheets
+    })
+}
