@@ -1,3 +1,7 @@
+// [INPUT]: PPTX 压缩包与转换错误。
+// [OUTPUT]: 输出按页分组的幻灯片文本。
+// [POS]: 为 pages.blood 提供转换失败时的文本预览。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace doc_engine
 
 priv struct SlideEntry {

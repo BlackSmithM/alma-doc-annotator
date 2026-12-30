@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: PDFKit 页面和签名缓存目录。
+ * [OUTPUT]: 提供分页索引、高清单页与缩略图的 C 接口。
+ * [POS]: 供 pages.blood 调用。统一文字与图像坐标。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
 #import <Foundation/Foundation.h>
 #import <PDFKit/PDFKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -132,138 +138,108 @@ static int writeJsonDict(NSDictionary *dict, NSString *outPath) {
     return 0;
 }
 
-// Initial open: ONLY renders Page 1 at ultra-crisp 2200px + lightweight thumbnails for fast first-paint!
+static NSString *jpegURI(NSData *data) {
+    if (!data.length) return @"";
+    return [@"data:image/jpeg;base64," stringByAppendingString:[data base64EncodedStringWithOptions:0]];
+}
+
+static NSDictionary *loadPage(NSString *pdfPath, NSString *cacheDir, NSInteger number, PDFDocument *doc) {
+    NSString *base = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"page_%ld", (long)number]];
+    NSString *imagePath = [base stringByAppendingString:@".jpg"];
+    NSString *textPath = [base stringByAppendingString:@"_blocks.json"];
+    NSData *image = [NSData dataWithContentsOfFile:imagePath];
+    NSData *json = [NSData dataWithContentsOfFile:textPath];
+    NSArray *blocks = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL] : nil;
+    if (![blocks isKindOfClass:NSArray.class]) blocks = nil;
+
+    if (!image.length || !blocks) {
+        if (!doc) doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:pdfPath]];
+        if (number < 1 || number > (NSInteger)doc.pageCount) return nil;
+        PDFPage *page = [doc pageAtIndex:number - 1];
+        if (!page) return nil;
+        if (!image.length) {
+            image = renderPageToJpegData(page, 2200.0, 0.90);
+            if (!image.length) return nil;
+            [image writeToFile:imagePath atomically:YES];
+        }
+        if (!blocks) {
+            blocks = extractTextBlocks(page, number);
+            NSData *data = [NSJSONSerialization dataWithJSONObject:blocks options:0 error:NULL];
+            [data writeToFile:textPath atomically:YES];
+        }
+    }
+    return @{@"ok": @YES, @"page": @(number), @"image": jpegURI(image), @"blocks": blocks};
+}
+
 int32_t doc_pdf_init(const char *pdf_path_c, const char *cache_dir_c, const char *out_json_c, int32_t max_pages) {
     @autoreleasepool {
         if (!pdf_path_c || !cache_dir_c || !out_json_c) return -1;
         NSString *pdfPath = [NSString stringWithUTF8String:pdf_path_c];
         NSString *cacheDir = [NSString stringWithUTF8String:cache_dir_c];
         NSString *outJson = [NSString stringWithUTF8String:out_json_c];
-
-        [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir withIntermediateDirectories:YES attributes:nil error:nil];
-
-        NSURL *url = [NSURL fileURLWithPath:pdfPath];
-        PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
-        if (!doc) return -10;
-
-        NSInteger totalPages = (NSInteger)doc.pageCount;
-        NSInteger limit = max_pages > 0 ? MIN(totalPages, (NSInteger)max_pages) : totalPages;
-
-        NSMutableArray<NSDictionary *> *pagesArr = [NSMutableArray arrayWithCapacity:limit];
-        NSString *firstPageImgUri = @"";
-
-        for (NSInteger i = 0; i < limit; i++) {
-            NSInteger pageNum = i + 1;
-            PDFPage *page = [doc pageAtIndex:(NSUInteger)i];
-            NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
-            if (bounds.size.width <= 0 || bounds.size.height <= 0) {
-                bounds = [page boundsForBox:kPDFDisplayBoxMediaBox];
+        NSString *indexPath = [cacheDir stringByAppendingPathComponent:@"dimensions.plist"];
+        NSArray *sizes = [NSArray arrayWithContentsOfFile:indexPath];
+        PDFDocument *doc = nil;
+        if (!sizes.count) {
+            doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:pdfPath]];
+            if (!doc.pageCount) return -10;
+            NSMutableArray *dimensions = [NSMutableArray array];
+            [dimensions addObject:@(doc.pageCount)];
+            NSInteger limit = MIN((NSInteger)doc.pageCount, max_pages);
+            for (NSInteger i = 0; i < limit; i++) {
+                PDFPage *page = [doc pageAtIndex:i];
+                NSRect bounds = [page boundsForBox:kPDFDisplayBoxCropBox];
+                if (NSIsEmptyRect(bounds)) bounds = [page boundsForBox:kPDFDisplayBoxMediaBox];
+                [dimensions addObject:@{@"page": @(i + 1),
+                                        @"width": @(round(bounds.size.width * 10.0) / 10.0),
+                                        @"height": @(round(bounds.size.height * 10.0) / 10.0)}];
             }
-
-            // Cached tiny thumbnail (~160px wide, ~3-5ms per page on Apple Silicon)
-            NSString *thumbFile = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"thumb_%ld.jpg", (long)pageNum]];
-            NSData *thumbData = [[NSFileManager defaultManager] fileExistsAtPath:thumbFile]
-                ? [NSData dataWithContentsOfFile:thumbFile]
-                : nil;
-            if (!thumbData || thumbData.length == 0) {
-                thumbData = renderPageToJpegData(page, 160.0, 0.65);
-                if (thumbData) [thumbData writeToFile:thumbFile atomically:YES];
-            }
-            NSString *thumbUri = thumbData
-                ? [@"data:image/jpeg;base64," stringByAppendingString:[thumbData base64EncodedStringWithOptions:0]]
-                : @"";
-
-            NSArray<NSDictionary *> *blocks = @[];
-            if (pageNum == 1) {
-                // First-page priority: render high-res 2200px JPEG + text blocks ONLY for page 1!
-                NSString *pageFile = [cacheDir stringByAppendingPathComponent:@"page_1.jpg"];
-                NSData *hiData = [[NSFileManager defaultManager] fileExistsAtPath:pageFile]
-                    ? [NSData dataWithContentsOfFile:pageFile]
-                    : nil;
-                if (!hiData || hiData.length == 0) {
-                    hiData = renderPageToJpegData(page, 2200.0, 0.90);
-                    if (hiData) [hiData writeToFile:pageFile atomically:YES];
-                }
-                if (hiData) {
-                    firstPageImgUri = [@"data:image/jpeg;base64," stringByAppendingString:[hiData base64EncodedStringWithOptions:0]];
-                }
-                blocks = extractTextBlocks(page, 1);
-                NSString *blkFile = [cacheDir stringByAppendingPathComponent:@"page_1_blocks.json"];
-                NSData *blkJson = [NSJSONSerialization dataWithJSONObject:blocks options:0 error:nil];
-                if (blkJson) [blkJson writeToFile:blkFile atomically:YES];
-            }
-
-            [pagesArr addObject:@{
-                @"page": @(pageNum),
-                @"width": @(round(bounds.size.width * 10.0) / 10.0),
-                @"height": @(round(bounds.size.height * 10.0) / 10.0),
-                @"thumb": thumbUri,
-                @"blocks": blocks,
-                @"blocksLoaded": @(pageNum == 1),
-            }];
+            [dimensions writeToFile:indexPath atomically:YES];
+            sizes = dimensions;
         }
-
-        NSDictionary *result = @{
-            @"totalPages": @(totalPages),
-            @"truncated": @(totalPages > limit),
-            @"pdfPath": pdfPath,
-            @"cacheDir": cacheDir,
-            @"firstPageImage": firstPageImgUri,
-            @"pages": pagesArr,
-        };
-        return writeJsonDict(result, outJson);
+        NSDictionary *first = loadPage(pdfPath, cacheDir, 1, doc);
+        if (!first || sizes.count < 2) return -10;
+        NSMutableArray *pages = [sizes mutableCopy];
+        NSNumber *totalPages = pages.firstObject;
+        [pages removeObjectAtIndex:0];
+        NSMutableDictionary *cover = [pages[0] mutableCopy];
+        cover[@"blocks"] = first[@"blocks"];
+        cover[@"blocksLoaded"] = @YES;
+        pages[0] = cover;
+        return writeJsonDict(@{
+            @"totalPages": totalPages, @"truncated": @(totalPages.integerValue > (NSInteger)pages.count),
+            @"pdfPath": pdfPath, @"cacheDir": cacheDir, @"firstPageImage": first[@"image"], @"pages": pages
+        }, outJson);
     }
 }
 
-// On-demand single-page render: called when user flips to page N!
 int32_t doc_pdf_render_page(const char *pdf_path_c, const char *cache_dir_c, int32_t page_num, const char *out_json_c) {
     @autoreleasepool {
         if (!pdf_path_c || !cache_dir_c || !out_json_c || page_num < 1) return -1;
-        NSString *pdfPath = [NSString stringWithUTF8String:pdf_path_c];
-        NSString *cacheDir = [NSString stringWithUTF8String:cache_dir_c];
-        NSString *outJson = [NSString stringWithUTF8String:out_json_c];
+        NSDictionary *page = loadPage(@(pdf_path_c), @(cache_dir_c), page_num, nil);
+        return page ? writeJsonDict(page, @(out_json_c)) : -10;
+    }
+}
 
-        [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir withIntermediateDirectories:YES attributes:nil error:nil];
-
-        NSString *pageFile = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"page_%d.jpg", page_num]];
-        NSString *blkFile = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"page_%d_blocks.json", page_num]];
-
-        NSData *hiData = [[NSFileManager defaultManager] fileExistsAtPath:pageFile]
-            ? [NSData dataWithContentsOfFile:pageFile]
-            : nil;
-        NSArray *blocks = nil;
-        if ([[NSFileManager defaultManager] fileExistsAtPath:blkFile]) {
-            NSData *bd = [NSData dataWithContentsOfFile:blkFile];
-            if (bd) blocks = [NSJSONSerialization JSONObjectWithData:bd options:0 error:nil];
-        }
-
-        if (!hiData || hiData.length == 0 || !blocks) {
-            NSURL *url = [NSURL fileURLWithPath:pdfPath];
-            PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
-            if (!doc || (NSUInteger)(page_num - 1) >= doc.pageCount) return -10;
-            PDFPage *page = [doc pageAtIndex:(NSUInteger)(page_num - 1)];
-
-            if (!hiData || hiData.length == 0) {
-                hiData = renderPageToJpegData(page, 2200.0, 0.90);
-                if (hiData) [hiData writeToFile:pageFile atomically:YES];
-            }
-            if (!blocks) {
-                blocks = extractTextBlocks(page, page_num);
-                NSData *blkJson = [NSJSONSerialization dataWithJSONObject:blocks options:0 error:nil];
-                if (blkJson) [blkJson writeToFile:blkFile atomically:YES];
+int32_t doc_pdf_thumbs(const char *pdf, const char *cache, int32_t start, const char *output) {
+    @autoreleasepool {
+        if (!pdf || !cache || !output || start < 1) return -1;
+        PDFDocument *doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:@(pdf)]];
+        if (!doc.pageCount) return -10;
+        NSMutableArray *items = [NSMutableArray array];
+        NSInteger end = MIN((NSInteger)doc.pageCount, (NSInteger)start + 11);
+        for (NSInteger number = start; number <= end; number++) {
+            @autoreleasepool {
+                NSString *name = [NSString stringWithFormat:@"thumb_%ld.jpg", (long)number];
+                NSString *file = [@(cache) stringByAppendingPathComponent:name];
+                NSData *image = [NSData dataWithContentsOfFile:file];
+                if (!image.length) {
+                    image = renderPageToJpegData([doc pageAtIndex:number - 1], 160.0, 0.65);
+                    if (image.length) [image writeToFile:file atomically:YES];
+                }
+                [items addObject:@{@"page": @(number), @"thumb": jpegURI(image)}];
             }
         }
-
-        NSString *imgUri = hiData
-            ? [@"data:image/jpeg;base64," stringByAppendingString:[hiData base64EncodedStringWithOptions:0]]
-            : @"";
-
-        NSDictionary *result = @{
-            @"ok": @YES,
-            @"page": @(page_num),
-            @"image": imgUri,
-            @"blocks": blocks ?: @[],
-        };
-        return writeJsonDict(result, outJson);
+        return writeJsonDict(@{@"ok": @YES, @"items": items}, @(output));
     }
 }

@@ -12,6 +12,7 @@
 
 - **多格式原生侧边栏预览**
   - **PPT / PPTX & PDF**：`2200px` 超清渲染、可收起缩略图、支持最高 `250%` 无级缩放（`Cmd + 滚轮` / `Cmd + +/-`）、键盘 `← / →` 翻页、点击文本框或任意区域拖拽框选批注。
+  - 打开演示稿时，先尝试读取 PPTX 自带的封面，再尝试 macOS 快速查看。临时封面仅供预览。高清页和文字坐标就绪后即可批注。缩略图按可见区域加载。
   - **Word (`.docx` / `.doc`)**：还原标题层级、加粗/斜体、表格与内嵌图片；默认支持**划词批注**，可一键切换**框选模式**或**视觉分页模式**。
   - **Excel (`.xlsx` / `.xlsm`) & CSV / TSV**：支持多 Sheet 切换、冻结行列标；点击或拖拽框选单元格区域，自动记录精确坐标（如 `Sheet1!B2:D5`）。
   - **Markdown / 文本 / 代码**：带行号阅读视图，划选自动记录起止行号。
@@ -20,7 +21,8 @@
   - 批注框支持 **「立即发送」**（`Cmd + Enter`）单条即发，也支持 **「加入批注」** 连续标注多处。
   - 底部暗色悬浮胶囊条（`这 N 条批注 ∧ ∨ | 取消 | 发送`）支持逐条跳转定位、展开清单删改，以及一键打包所有位置锚点、原文与修改意见发送到当前活跃对话。
 - **内嵌原生风格工作区文件树**
-  - 自动跟随当前对话绑定的 Alma 工作区目录，支持展开文件夹、切换工作区、搜索文件名与批注数角标。
+  - 打开面板时回到上次浏览的工作区，恢复展开的文件夹、滚动位置和选中的文件。刷新目录时保留这些位置。搜索打开文件后，文件树会展开到它所在的目录。
+  - 最近 20 个工作区的浏览位置保存在本机。首次使用或原目录已移除时，优先打开当前对话的工作区。切换对话不会打断已有的浏览位置。
   - 点击打开文档后**文件树自动收起**，画布 100% 占满右侧面板（按 `Cmd + Option + F` 或点 Alma 面板右上角 `⤢` 可占满整个 Alma 窗口）。
 - **AI 工具联动闭环**
   - 注册了 `open_document`、`get_annotations`、`resolve_annotations` 三个工具，AI 按批注改完文档后可直接自动刷新右侧预览。
@@ -63,6 +65,7 @@ git clone https://github.com/BlackSmithM/alma-doc-annotator.git ~/.config/alma/p
   brew install --cask libreoffice
   ```
   可在 Alma **Settings → Plugins → 文档预览与批注** 中自定义 `sofficePath`。
+  插件复用独立的 LibreOffice 配置。文件第一次打开或修改后需重新转换。再次打开时复用本地 PDF、页面尺寸、高清图与文字坐标。
 
 ## 使用方法
 
@@ -80,6 +83,7 @@ git clone https://github.com/BlackSmithM/alma-doc-annotator.git ~/.config/alma/p
 ```bash
 cd engine
 blood check
+blood test
 blood build doc_engine.main --release --opt=3 --lto=thin -o ../doc_engine
 ```
 
@@ -89,11 +93,15 @@ blood build doc_engine.main --release --opt=3 --lto=thin -o ../doc_engine
 .
 ├── manifest.json          # Alma 插件清单（工具、命令、配置项与权限）
 ├── main.ts                # Alma 宿主集成、工作区文件树、AI 工具与发送批注逻辑
-├── panel.html             # 侧边栏多格式预览与批注交互界面
+├── tree.ts                # 文件树读取、搜索与浏览位置
+├── preview.ts             # 快速预览、引擎请求与预加载
+├── panel.html             # 侧边栏布局与样式
+├── panel/                 # 文件树、预览、批注和消息脚本
+├── plugin.test.ts         # 目录恢复与引擎请求回归测试
 ├── doc_engine             # 预编译 macOS ARM64 原生 Blood 二进制（898 KB）
 └── engine/                # Blood 0.0.26 源码工程
     ├── package.blood      # 包清单（zip / xml / csv 依赖 + macOS PDFKit FFI）
-    ├── main.blood         # CLI 入口（parse / page 子命令）
+    ├── main.blood         # CLI 入口（parse / page / thumbs 子命令）
     ├── types.blood        # @derive(std.Json) 输出结构与通用工具
     ├── xlsx.blood         # 64 KB 流式分块 Excel 解析器
     ├── docx.blood         # 流式 Word 解析器（标题、样式、表格、内嵌图片）

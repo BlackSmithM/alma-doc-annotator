@@ -1,3 +1,7 @@
+// [INPUT]: 工作簿压缩包和 XML 扫描器。
+// [OUTPUT]: 输出工作表和单元格。
+// [POS]: 为表格视图解析 XLSX 和 XLSM。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace doc_engine
 
 priv struct SheetRef {

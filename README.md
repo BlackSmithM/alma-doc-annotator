@@ -12,6 +12,7 @@ Built with a **native ARM64 [Blood](https://github.com/anomalyco/blood) engine (
 
 - **Multi-format Preview in Alma's Side Dock**
   - **PPT / PPTX & PDF**: High-resolution `2200px` slide rendering with collapsible thumbnails, zoom up to `250%` (`Cmd + scroll` / `Cmd + +/-`), keyboard paging (`←` / `→`), clickable text hotspots, and freehand box selection.
+  - PowerPoint opens with the embedded PPTX cover or a macOS Quick Look preview when available. Annotation starts once the high-resolution page and its text coordinates are ready. Thumbnails load in batches as they come into view.
   - **Word (`.docx` / `.doc`)**: Clean flow view with headings, bold/italic runs, tables, and embedded images. Supports **text highlight annotation**, **box-select mode**, and one-click toggle to **visual page mode**.
   - **Excel (`.xlsx` / `.xlsm`) & CSV / TSV**: Multi-sheet tabs with sticky row/column headers. Click or drag-select cell ranges (auto-captured as `Sheet1!B2:D5`) to annotate.
   - **Markdown / Text / Code**: Line-numbered reader with range selection (`L12-L18`).
@@ -20,7 +21,8 @@ Built with a **native ARM64 [Blood](https://github.com/anomalyco/blood) engine (
   - **Send immediately** (`Cmd + Enter`) for a single quick revision, or **Add to queue** to mark multiple spots across pages/sheets.
   - Floating bottom capsule (`N annotations ∧ ∨ | Cancel | Send`) to jump between pins, inspect/remove items, and dispatch all structured revisions (with exact file path, location anchor, quoted text, and instructions) straight into the active Alma conversation.
 - **Native Embedded Workspace File Tree**
-  - Automatically tracks the active Alma thread's workspace folder (and lets you switch between workspaces or search filenames inline).
+  - Reopens the last workspace with its expanded folders, scroll position and selected file. Refresh preserves the view. Opening a search result reveals its parent folders.
+  - Keeps navigation history locally for up to 20 workspaces. The active chat's workspace is the first choice on first use or when the saved directory is gone. Switching chats preserves your place.
   - Auto-collapses when a document opens so the preview gets **100% full panel width** (press `Cmd + Option + F` or click Alma's `⤢` button to fill the entire Alma window).
 - **AI Tool Integration**
   - Registers `open_document`, `get_annotations`, and `resolve_annotations` tools so the AI can refresh the preview panel right after editing your file.
@@ -63,6 +65,7 @@ Then reload plugins in Alma (**Settings → Plugins → Refresh**).
   brew install --cask libreoffice
   ```
   You can customize the `soffice` path under **Settings → Plugins → Doc Annotator**.
+  The plugin reuses its own LibreOffice profile. New and modified files require conversion. Repeat opens reuse the local PDF, page sizes, high-resolution images and text coordinates.
 
 ## Usage
 
@@ -80,6 +83,7 @@ Install [Blood](https://github.com/anomalyco/blood) (`v0.0.26`+), then run:
 ```bash
 cd engine
 blood check
+blood test
 blood build doc_engine.main --release --opt=3 --lto=thin -o ../doc_engine
 ```
 
@@ -89,11 +93,15 @@ blood build doc_engine.main --release --opt=3 --lto=thin -o ../doc_engine
 .
 ├── manifest.json          # Alma plugin manifest (tools, commands, settings, permissions)
 ├── main.ts                # Alma host integration, workspace tree, tool handlers, chat dispatch
-├── panel.html             # Side-dock multi-format viewer & annotation UI
+├── tree.ts                # File navigation, search and local history
+├── preview.ts             # Cover previews, engine jobs and prefetch
+├── panel.html             # Panel layout and styles
+├── panel/                 # Navigation, viewer, annotations and messages
+├── plugin.test.ts         # Navigation and engine regression tests
 ├── doc_engine             # Prebuilt macOS ARM64 native Blood binary (898 KB)
 └── engine/                # Blood 0.0.26 source code
     ├── package.blood      # Blood manifest (zip, xml, csv deps + macOS PDFKit FFI)
-    ├── main.blood         # CLI dispatcher (parse / page subcommands)
+    ├── main.blood         # CLI dispatcher (parse / page / thumbs subcommands)
     ├── types.blood        # @derive(std.Json) response schemas & helpers
     ├── xlsx.blood         # 64 KB chunked streaming XLSX parser
     ├── docx.blood         # Streaming DOCX parser (headings, styles, tables, images)

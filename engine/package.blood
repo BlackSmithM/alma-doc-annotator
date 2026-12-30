@@ -8,7 +8,7 @@ Package {
         Dep { name: "csv", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["doc_pdf_init", "doc_pdf_render_page"]
+        symbols: ["doc_pdf_init", "doc_pdf_render_page", "doc_pdf_thumbs"]
         macos: Link {
             c_sources: ["pdf_bridge.m"]
             c_flags: ["-fobjc-arc", "-O2"]

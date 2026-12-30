@@ -1,3 +1,7 @@
+// [INPUT]: DOCX 压缩包和 XML 扫描器。
+// [OUTPUT]: 输出段落、表格及内嵌图片。
+// [POS]: 为 Word 流式视图解析正文。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace doc_engine
 
 priv fn guess_image_mime(zip_path: str) -> str {

@@ -1,3 +1,11 @@
+/**
+ * [INPUT]: Alma 插件上下文、文件树和预览服务。
+ * [OUTPUT]: 导出 activate，注册面板、命令与工具。
+ * [POS]: 宿主入口。把面板消息路由到本地服务。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { createTreeHistory, isDirectory, readDirEntries, searchWorkspaceFiles } from './tree';
+import { createPreviewService, scheduleCover } from './preview';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -14,14 +22,6 @@ const DOC_ICON_SVG =
   '<path d="M9 17h4"/>' +
   '</svg>';
 
-const SUPPORTED_EXTS = new Set([
-  '.pptx', '.ppt', '.docx', '.doc', '.xlsx', '.xlsm', '.csv', '.tsv', '.pdf', '.md', '.markdown', '.txt',
-]);
-
-const IGNORE_DIRS = new Set([
-  'node_modules', '.git', '.venv', 'venv', '__pycache__', '.next', 'dist', 'build', '.cache', '.DS_Store',
-]);
-
 interface AnnotationItem {
   id: string;
   location: string;
@@ -35,15 +35,6 @@ interface WorkspaceEntry {
   id: string;
   name: string;
   path: string;
-}
-
-interface TreeNode {
-  name: string;
-  path: string;
-  isDir: boolean;
-  ext: string;
-  supported: boolean;
-  mtime: number;
 }
 
 function getAlmaBaseUrl(): string {
@@ -86,7 +77,7 @@ async function fetchWorkspaces(): Promise<WorkspaceEntry[]> {
   const seen = new Set<string>();
   const out: WorkspaceEntry[] = [];
   for (const w of data) {
-    if (!w?.path || w.archivedAt || !fs.existsSync(w.path)) continue;
+    if (!w?.path || w.archivedAt || !isDirectory(w.path)) continue;
     if (seen.has(w.path)) continue;
     seen.add(w.path);
     out.push({
@@ -95,81 +86,6 @@ async function fetchWorkspaces(): Promise<WorkspaceEntry[]> {
       path: w.path,
     });
   }
-  return out;
-}
-
-function readDirEntries(dirPath: string): TreeNode[] {
-  if (!dirPath || !fs.existsSync(dirPath)) return [];
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const nodes: TreeNode[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') || IGNORE_DIRS.has(entry.name)) continue;
-    const full = path.join(dirPath, entry.name);
-    let mtime = 0;
-    try {
-      mtime = fs.statSync(full).mtimeMs;
-    } catch {
-      continue;
-    }
-    if (entry.isDirectory()) {
-      nodes.push({ name: entry.name, path: full, isDir: true, ext: '', supported: true, mtime });
-    } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
-      nodes.push({
-        name: entry.name,
-        path: full,
-        isDir: false,
-        ext,
-        supported: SUPPORTED_EXTS.has(ext),
-        mtime,
-      });
-    }
-  }
-  nodes.sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    return a.name.localeCompare(b.name, 'zh-CN');
-  });
-  return nodes;
-}
-
-function searchWorkspaceFiles(rootPath: string, query: string, limit = 50): Array<TreeNode & { rel: string }> {
-  if (!rootPath || !fs.existsSync(rootPath)) return [];
-  const q = query.trim().toLowerCase();
-  const out: Array<TreeNode & { rel: string }> = [];
-
-  const walk = (dir: string, depth: number) => {
-    if (depth > 5 || out.length >= limit) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (out.length >= limit) return;
-      if (entry.name.startsWith('.') || IGNORE_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full, depth + 1);
-      } else if (entry.isFile()) {
-        const ext = path.extname(entry.name).toLowerCase();
-        if (!SUPPORTED_EXTS.has(ext)) continue;
-        const rel = path.relative(rootPath, full);
-        if (!q || entry.name.toLowerCase().includes(q) || rel.toLowerCase().includes(q)) {
-          let mtime = 0;
-          try { mtime = fs.statSync(full).mtimeMs; } catch {}
-          out.push({ name: entry.name, path: full, rel, isDir: false, ext, supported: true, mtime });
-        }
-      }
-    }
-  };
-  walk(rootPath, 0);
-  out.sort((a, b) => b.mtime - a.mtime);
   return out;
 }
 
@@ -199,7 +115,16 @@ export async function activate(context: any) {
   const engineBin = path.join(context.extensionPath, 'doc_engine');
   const htmlPath = path.join(context.extensionPath, 'panel.html');
   const cacheRoot = path.join(context.storagePath || path.join(os.tmpdir(), 'alma-doc-annotator'), 'cache');
-  const panelHtml = fs.readFileSync(htmlPath, 'utf-8');
+  const panelHtml = fs.readFileSync(htmlPath, 'utf-8').replace(
+    /<script src="(panel\/[a-z]+\.js)"><\/script>/g,
+    (_, script) => `<script>\n${fs.readFileSync(path.join(context.extensionPath, script), 'utf8')}\n</script>`
+  );
+  const history = await createTreeHistory(context);
+  const preview = createPreviewService(engineBin, cacheRoot);
+  let openId = 0;
+  let treeId = 0;
+  let pendingToolDoc: any = null;
+  let cancelCover: (() => void) | undefined;
 
   let currentDoc: any = null;
   let lastThreadId: string | undefined;
@@ -223,6 +148,12 @@ export async function activate(context: any) {
   statusItem.command = `${context.id}.openPanel`;
   statusItem.show();
 
+  function toggleBrowser() {
+    pendingToolDoc = null;
+    panel.toggle();
+    panel.postMessage({ type: 'browse' });
+  }
+
   const toolbarBtn = context.ui.createToolbarButton({
     id: 'open-annotator',
     icon: DOC_ICON_SVG,
@@ -230,7 +161,7 @@ export async function activate(context: any) {
     priority: 20,
     onClick: ({ threadId }: { threadId?: string } = {}) => {
       if (threadId) lastThreadId = threadId;
-      panel.toggle();
+      toggleBrowser();
     },
   });
 
@@ -286,7 +217,8 @@ export async function activate(context: any) {
 
   async function resolveWorkspaceState(preferredRoot?: string) {
     const workspaces = await fetchWorkspaces();
-    let rootPath = preferredRoot && fs.existsSync(preferredRoot) ? preferredRoot : undefined;
+    const remembered = preferredRoot || history.lastRoot();
+    let rootPath = remembered && isDirectory(remembered) ? remembered : undefined;
 
     if (!rootPath) {
       const tid = await resolveActiveThreadId();
@@ -299,10 +231,10 @@ export async function activate(context: any) {
         }
       }
     }
-    if (!rootPath && activeRootPath && fs.existsSync(activeRootPath)) {
+    if (!rootPath && activeRootPath && isDirectory(activeRootPath)) {
       rootPath = activeRootPath;
     }
-    if (!rootPath && context.workspace?.rootPath && fs.existsSync(context.workspace.rootPath)) {
+    if (!rootPath && isDirectory(context.workspace?.rootPath)) {
       rootPath = context.workspace.rootPath;
     }
     if (!rootPath && workspaces.length > 0) {
@@ -312,76 +244,59 @@ export async function activate(context: any) {
       rootPath = os.homedir();
     }
 
-    activeRootPath = rootPath;
-    const entries = readDirEntries(rootPath);
     const annMap = await getAllAnnotationsMap();
     const annCounts: Record<string, number> = {};
     for (const [k, v] of Object.entries(annMap)) {
       if (v.length) annCounts[k] = v.length;
     }
-    return { rootPath, workspaces, entries, annCounts };
+    return { rootPath, workspaces, annCounts, ...history.restore(rootPath) };
   }
 
-  function prefetchPageInBackground(pdfPath: string | undefined, cacheDir: string | undefined, pageNum: number, totalPages: number) {
-    if (!pdfPath || !cacheDir || pageNum < 1 || pageNum > totalPages) return;
-    execFile(engineBin, ['page', pdfPath, cacheDir, String(pageNum)], { maxBuffer: 16 * 1024 * 1024, timeout: 30000 }, () => {
-      // silent background warmup into disk cache
+  async function updateTree(init: boolean, preferredRoot?: string, reveal?: string) {
+    const id = ++treeId;
+    const ws = await resolveWorkspaceState(preferredRoot);
+    if (id !== treeId) return;
+    activeRootPath = ws.rootPath;
+    if (preferredRoot) void history.remember(ws.position);
+    const doc = init ? pendingToolDoc : null;
+    const annotations = doc ? await getAnnotationsForFile(doc.path) : [];
+    if (id !== treeId) return;
+    panel.postMessage({
+      type: init ? 'init' : 'treeRoot', ...ws, reveal,
+      doc: doc === pendingToolDoc ? doc : null, annotations,
     });
   }
 
-  async function parseDocument(filePath: string, renderMode = 'auto') {
-    const resolved = path.isAbsolute(filePath)
-      ? filePath
-      : path.resolve(activeRootPath || context.workspace?.rootPath || os.homedir(), filePath);
-    const sofficePath = resolveSofficePath(context);
-
-    context.logger.info(`Parsing document via Blood doc_engine: ${resolved} (mode=${renderMode})`);
-    const { stdout } = await execFileAsync(
-      engineBin,
-      ['parse', resolved, cacheRoot, sofficePath, renderMode],
-      { maxBuffer: 64 * 1024 * 1024, timeout: 180000 }
-    );
-
-    const parsed = JSON.parse(stdout);
-    if (!parsed.ok) {
-      throw new Error(parsed.error || '文档解析失败');
-    }
-    currentDoc = parsed;
-    if (parsed.kind === 'pages' && parsed.totalPages > 1) {
-      prefetchPageInBackground(parsed.pdfPath, parsed.cacheDir, 2, parsed.totalPages);
-    }
-    return parsed;
-  }
-
-  async function renderPageOnDemand(pdfPath: string, cacheDir: string, pageNum: number) {
-    const { stdout } = await execFileAsync(
-      engineBin,
-      ['page', pdfPath, cacheDir, String(pageNum)],
-      { maxBuffer: 32 * 1024 * 1024, timeout: 60000 }
-    );
-    const res = JSON.parse(stdout);
-    if (!res.ok) {
-      throw new Error(res.error || `渲染第 ${pageNum} 页失败`);
-    }
-    if (currentDoc?.kind === 'pages' && currentDoc.totalPages) {
-      prefetchPageInBackground(pdfPath, cacheDir, pageNum + 1, currentDoc.totalPages);
-    }
-    return res;
-  }
-
   async function openAndPushDocument(filePath: string, renderMode = 'auto', showPanel = false) {
+    const id = ++openId;
+    const target = filePath.startsWith('~/') ? path.join(os.homedir(), filePath.slice(2)) : filePath;
+    const resolved = path.resolve(activeRootPath || context.workspace?.rootPath || os.homedir(), target);
+    cancelCover?.();
+    cancelCover = undefined;
+    if (!showPanel) {
+      cancelCover = scheduleCover(resolved, image => {
+        if (id === openId) panel.postMessage({ type: 'cover', image, filePath });
+      });
+    }
     try {
-      const doc = await parseDocument(filePath, renderMode);
+      const doc = await preview.parse(resolved, resolveSofficePath(context), renderMode);
       const annotations = await getAnnotationsForFile(doc.path);
+      if (id !== openId) return { ok: false, cancelled: true };
+      currentDoc = doc;
+      pendingToolDoc = showPanel ? doc : null;
       if (showPanel) panel.show();
       panel.postMessage({ type: 'docLoaded', doc, annotations });
+      if (doc.kind === 'pages') preview.prefetch(doc, 2);
       await refreshStatusBar();
       return { ok: true, path: doc.path, kind: doc.kind, name: doc.name, annotationCount: annotations.length };
     } catch (err: any) {
+      if (id !== openId) return { ok: false, cancelled: true };
       const msg = err?.message || String(err);
       context.logger.error(`Failed to parse ${filePath}: ${msg}`);
       panel.postMessage({ type: 'docError', error: msg });
       return { ok: false, error: msg };
+    } finally {
+      if (id === openId) cancelCover?.();
     }
   }
 
@@ -421,43 +336,45 @@ export async function activate(context: any) {
   const msgSub = panel.onMessage(async (msg: any) => {
     if (!msg || !msg.type) return;
     if (msg.type === 'ready') {
-      const wsState = await resolveWorkspaceState();
-      const annotations = currentDoc?.path ? await getAnnotationsForFile(currentDoc.path) : [];
-      panel.postMessage({ type: 'init', ...wsState, doc: currentDoc, annotations });
-      await refreshStatusBar();
+      await updateTree(true);
+    } else if (msg.type === 'displayed') {
+      if (pendingToolDoc?.sig === msg.sig) pendingToolDoc = null;
     } else if (msg.type === 'setRoot') {
-      const wsState = await resolveWorkspaceState(msg.rootPath);
-      panel.postMessage({ type: 'treeRoot', ...wsState });
+      await updateTree(false, msg.rootPath, msg.reveal);
+    } else if (msg.type === 'treePosition') {
+      if (msg.rootPath !== activeRootPath || !activeRootPath || !Array.isArray(msg.expanded)) return;
+      await history.remember({
+        rootPath: activeRootPath, expanded: msg.expanded,
+        scrollTop: Math.max(0, Number(msg.scrollTop) || 0), filePath: msg.filePath || '',
+      });
     } else if (msg.type === 'expandDir') {
+      if (msg.rootPath !== activeRootPath) return;
+      if (!activeRootPath || !path.resolve(msg.dirPath).startsWith(path.join(activeRootPath, '/'))) return;
       const entries = readDirEntries(msg.dirPath);
-      panel.postMessage({ type: 'dirEntries', dirPath: msg.dirPath, entries });
+      panel.postMessage({ type: 'dirEntries', rootPath: activeRootPath, dirPath: msg.dirPath, entries });
     } else if (msg.type === 'searchTree') {
-      const results = searchWorkspaceFiles(msg.rootPath || activeRootPath || '', msg.query || '');
-      panel.postMessage({ type: 'searchResults', query: msg.query || '', results });
+      if (msg.rootPath !== activeRootPath) return;
+      const results = searchWorkspaceFiles(activeRootPath || '', msg.query || '');
+      panel.postMessage({ type: 'searchResults', rootPath: activeRootPath, query: msg.query || '', results });
     } else if (msg.type === 'openFile') {
-      await openAndPushDocument(msg.filePath, msg.renderMode || 'auto', false);
-    } else if (msg.type === 'getPage') {
+      await openAndPushDocument(msg.filePath, msg.renderMode || 'auto');
+    } else if (msg.type === 'getPage' || msg.type === 'getThumbs') {
+      const doc = currentDoc;
+      const page = Number(msg.page);
+      if (doc?.kind !== 'pages' || msg.sig !== doc.sig || !Number.isInteger(page) || !doc.pages[page - 1]) return;
+      const thumbs = msg.type === 'getThumbs';
       try {
-        const pdfPath = msg.pdfPath || currentDoc?.pdfPath;
-        const dir = msg.cacheDir || currentDoc?.cacheDir;
-        const pageNum = Number(msg.page);
-        if (pdfPath && dir && Number.isInteger(pageNum) && pageNum >= 1) {
-          const rendered = await renderPageOnDemand(pdfPath, dir, pageNum);
-          // Sync blocks into currentDoc cache so panel reload preserves them
-          if (currentDoc?.pages && currentDoc.pages[pageNum - 1]) {
-            currentDoc.pages[pageNum - 1].blocks = rendered.blocks || [];
-            currentDoc.pages[pageNum - 1].blocksLoaded = true;
-          }
-          panel.postMessage({
-            type: 'pageImage',
-            sig: msg.sig || currentDoc?.sig,
-            page: pageNum,
-            image: rendered.image,
-            blocks: rendered.blocks || [],
-          });
+        const result = await preview.page(doc, page, thumbs);
+        if (doc !== currentDoc) return;
+        if (thumbs) {
+          panel.postMessage({ type: 'thumbnails', sig: doc.sig, page, items: result.items });
+        } else {
+          panel.postMessage({ type: 'pageImage', sig: doc.sig, page, image: result.image, blocks: result.blocks });
+          preview.prefetch(doc, page + 1);
         }
       } catch (err: any) {
-        context.logger.error(`Failed to render page on demand: ${err?.message || err}`);
+        context.logger.warn(`渲染第 ${page} 页失败: ${err.message}`);
+        if (doc === currentDoc) panel.postMessage({ type: 'pageError', sig: doc.sig, page, thumbs });
       }
     } else if (msg.type === 'saveAnnotations') {
       await saveAnnotationsForFile(msg.filePath, msg.annotations || []);
@@ -467,20 +384,17 @@ export async function activate(context: any) {
     }
   });
 
-  // Sync file tree when user switches threads
   const threadSub = context.events.on('thread.activated', async (input: any) => {
-    if (input?.threadId) {
-      lastThreadId = input.threadId;
-      const wsState = await resolveWorkspaceState();
-      panel.postMessage({ type: 'treeRoot', ...wsState });
-    }
+    if (!input?.threadId) return;
+    lastThreadId = input.threadId;
+    if (activeRootPath && !history.lastRoot()) await updateTree(false);
   });
 
   // Register Commands
   const cmdOpenPanel = context.commands.register('openPanel', {
     title: '打开文档预览与批注面板',
     handler: async () => {
-      panel.toggle();
+      toggleBrowser();
       return { ok: true };
     },
   });
@@ -565,6 +479,9 @@ export async function activate(context: any) {
 
   return {
     dispose() {
+      openId++;
+      treeId++;
+      cancelCover?.();
       msgSub.dispose();
       threadSub.dispose();
       cmdOpenPanel.dispose();
@@ -575,6 +492,7 @@ export async function activate(context: any) {
       toolbarBtn.dispose();
       statusItem.dispose();
       panel.dispose();
+      return history.flush();
     },
   };
 }

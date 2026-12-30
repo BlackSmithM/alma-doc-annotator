@@ -1,3 +1,7 @@
+// [INPUT]: 标准库、ZIP 解压参数与文件属性。
+// [OUTPUT]: 提供文档类型、缓存签名与编码函数。
+// [POS]: 所有解析器共用的数据约定。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace doc_engine
 
 @derive(std.Json)
@@ -247,4 +251,12 @@ pub fn strip_utf8_bom(data: [u8]) -> [u8] {
         return data[3..data.len()]
     }
     data
+}
+
+test "cache key separates files and revisions" {
+    let sig = file_signature("/sample.pptx", 800, 123)
+    assert sig == file_signature("/sample.pptx", 800, 123)
+    assert sig != file_signature("/other.pptx", 800, 123)
+    assert sig != file_signature("/sample.pptx", 801, 123)
+    assert sig != file_signature("/sample.pptx", 800, 124)
 }

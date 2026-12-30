@@ -1,7 +1,7 @@
 {
   "id": "doc-annotator",
   "name": "文档预览与批注 (Doc Annotator)",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "基于 Blood 原生编译引擎的 Alma 侧边栏文档预览与批注插件（零 Python 依赖、DOCX/XLSX 零冷启动、PPT/PDF 首屏按需渲染），支持划词/框选/选单元格添加批注并单条或批量发送修改。",
   "author": "BlackSmithM",
   "license": "MIT",
