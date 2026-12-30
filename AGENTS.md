@@ -3,10 +3,10 @@
 Alma 插件 2.1.0 + TypeScript + Blood 0.0.26 + macOS PDFKit
 
 - `manifest.json` 声明入口、权限、命令与工具。
-- `main.ts` 连接 Alma、文件树与文档引擎。
-- `tree.ts` 读取工作区目录，保存并恢复浏览位置。
+- `main.ts` 连接 Alma、文件树、macOS 打开方式与文档引擎。
+- `tree.ts` 读取工作区目录，校验外部打开路径，保存并恢复浏览位置。
 - `preview.ts` 调度预览、原生解析和翻页缓存。
-- `plugin.test.ts` 用 Bun 验证目录恢复与渲染请求复用。
+- `plugin.test.ts` 用 Bun 验证路径边界、目录恢复与渲染请求复用。
 - `panel.html` 定义面板布局和样式。宿主内联面板脚本。
 - `panel/` 实现文件树、文档预览与批注交互。
 - `engine/` 提供 Blood 命令行与 PDFKit 桥接。

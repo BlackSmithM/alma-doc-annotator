@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 宿主的目录、文档和批注消息。
+ * [INPUT]: 宿主的目录、外部打开结果、文档和批注消息。
  * [OUTPUT]: 更新面板状态并触发对应视图。
  * [POS]: 脚本入口。绑定接收器后请求初始数据。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -65,6 +65,8 @@
           renderCurrentPage();
         }
       }
+    } else if (msg.type === 'treeActionError') {
+      showToast(msg.error);
     } else if (msg.type === 'docError') {
       setLoading(false);
       if (!state.doc) state.treeOpen = true;

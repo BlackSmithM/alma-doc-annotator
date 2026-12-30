@@ -1,10 +1,11 @@
 /**
  * [INPUT]: 工作区目录、已保存的路径与批注数。
- * [OUTPUT]: 渲染目录，发送导航与打开请求。
+ * [OUTPUT]: 刷新目录时按路径保留右键菜单，发送预览与外部打开请求。
  * [POS]: 负责文件定位，在预览时收起。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
   function syncTreeVisibility() {
+    if (state.doc && !state.treeOpen) closeTreeMenu();
     if (!state.doc) {
       treePanel.classList.add('full');
       treePanel.classList.add('open');
@@ -184,7 +185,81 @@
     return html;
   }
 
+  const treeMenu = $('treeMenu');
+  let menuTarget = null;
+
+  function closeTreeMenu() {
+    if (!menuTarget) return;
+    menuTarget.row.classList.remove('context-target');
+    menuTarget = null;
+    treeMenu.hidePopover();
+  }
+
+  function positionTreeMenu() {
+    if (!menuTarget) return;
+    const clamp = (point, limit) => Math.max(6, Math.min(point, limit - 6));
+    treeMenu.style.left = clamp(menuTarget.x, innerWidth - treeMenu.offsetWidth) + 'px';
+    treeMenu.style.top = clamp(menuTarget.y, innerHeight - treeMenu.offsetHeight) + 'px';
+  }
+
+  window.addEventListener('resize', positionTreeMenu);
+  document.addEventListener('pointerdown', (event) => {
+    if (!treeMenu.contains(event.target)) closeTreeMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (!menuTarget || !['Escape', 'Tab'].includes(event.key)) return;
+    closeTreeMenu();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+
+  treeList.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('.tree-row');
+    if (!row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeTreeMenu();
+    const { dir, file } = row.dataset;
+    menuTarget = { row, rootPath: state.rootPath, target: dir || file, x: event.clientX, y: event.clientY };
+    row.classList.add('context-target');
+    treeMenu.querySelector('[data-action="open"]').textContent = dir ? '在 Finder 中打开' : '用默认应用打开';
+    treeMenu.querySelector('[data-action="choose"]').hidden = !!dir;
+    treeMenu.showPopover();
+    positionTreeMenu();
+    treeMenu.focus({ preventScroll: true });
+  });
+
+  treeMenu.addEventListener('click', (event) => {
+    const action = event.target.dataset.action;
+    if (!action || !menuTarget) return;
+    const { rootPath, target } = menuTarget;
+    closeTreeMenu();
+    alma.postMessage({ type: 'treeAction', rootPath, target, action });
+  });
+
+  treeMenu.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...treeMenu.querySelectorAll('button:not([hidden])')];
+    const index = items.indexOf(document.activeElement);
+    const next = event.key === 'ArrowDown' ? index + 1 : index <= 0 ? items.length - 1 : index - 1;
+    items[next % items.length].focus();
+  });
+
   function renderTree() {
+    renderTreeRows();
+    if (!menuTarget) return;
+    const key = menuTarget.row.dataset.dir ? 'dir' : 'file';
+    const row = treeList.querySelector('[data-' + key + '="' + CSS.escape(menuTarget.target) + '"]');
+    if (!row || menuTarget.rootPath !== state.rootPath) return closeTreeMenu();
+    menuTarget.row = row;
+    row.classList.add('context-target');
+  }
+
+  function renderTreeRows() {
     if (state.searchResults !== null) {
       if (!state.searchResults.length) {
         treeList.innerHTML = '<div class="tree-empty">未找到匹配的可预览文档</div>';

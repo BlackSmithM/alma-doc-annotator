@@ -21,6 +21,7 @@ Built with a **native ARM64 [Blood](https://github.com/anomalyco/blood) engine (
   - **Send immediately** (`Cmd + Enter`) for a single quick revision, or **Add to queue** to mark multiple spots across pages/sheets.
   - Floating bottom capsule (`N annotations ∧ ∨ | Cancel | Send`) to jump between pins, inspect/remove items, and dispatch all structured revisions (with exact file path, location anchor, quoted text, and instructions) straight into the active Alma conversation.
 - **Native Embedded Workspace File Tree**
+  - Right-click a file to open it with the default app, choose another app, or reveal it in Finder. Right-click a folder to open or reveal it in Finder.
   - Reopens the last workspace with its expanded folders, scroll position and selected file. Refresh preserves the view. Opening a search result reveals its parent folders.
   - Keeps navigation history locally for up to 20 workspaces. The active chat's workspace is the first choice on first use or when the saved directory is gone. Switching chats preserves your place.
   - Auto-collapses when a document opens so the preview gets **100% full panel width** (press `Cmd + Option + F` or click Alma's `⤢` button to fill the entire Alma window).

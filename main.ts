@@ -1,10 +1,10 @@
 /**
- * [INPUT]: Alma 插件上下文、文件树和预览服务。
+ * [INPUT]: Alma 插件上下文、文件树、预览服务和 macOS 打开方式。
  * [OUTPUT]: 导出 activate，注册面板、命令与工具。
  * [POS]: 宿主入口。把面板消息路由到本地服务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { createTreeHistory, isDirectory, readDirEntries, searchWorkspaceFiles } from './tree';
+import { createTreeHistory, isDirectory, readDirEntries, resolveTreeTarget, searchWorkspaceFiles } from './tree';
 import { createPreviewService, scheduleCover } from './preview';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -13,6 +13,27 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+const chooseApp = `
+try
+  set selectedApp to choose application with prompt "选择打开文件的应用程序" as alias
+  return POSIX path of selectedApp
+on error number -128
+  return ""
+end try`;
+
+async function openTreeTarget(root: string, target: string, action: string) {
+  const { file, directory } = resolveTreeTarget(root, target);
+  if (action === 'reveal') {
+    await execFileAsync('/usr/bin/open', ['-R', file]);
+  } else if (action === 'open') {
+    await execFileAsync('/usr/bin/open', directory ? ['-a', 'Finder', file] : [file]);
+  } else if (action === 'choose' && !directory) {
+    const { stdout } = await execFileAsync('/usr/bin/osascript', ['-e', chooseApp]);
+    const app = stdout.trim();
+    if (app) await execFileAsync('/usr/bin/open', ['-a', app, file]);
+  }
+}
 
 const DOC_ICON_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
@@ -356,6 +377,15 @@ export async function activate(context: any) {
       if (msg.rootPath !== activeRootPath) return;
       const results = searchWorkspaceFiles(activeRootPath || '', msg.query || '');
       panel.postMessage({ type: 'searchResults', rootPath: activeRootPath, query: msg.query || '', results });
+    } else if (msg.type === 'treeAction') {
+      if (!activeRootPath || msg.rootPath !== activeRootPath) return;
+      try {
+        await openTreeTarget(activeRootPath, msg.target, msg.action);
+      } catch (err: any) {
+        context.logger.warn(`文件树操作失败: ${err.message}`);
+        const error = err.code === 'ENOENT' ? '文件已移动或删除，请刷新目录' : '无法打开，请检查访问权限或换一个应用';
+        panel.postMessage({ type: 'treeActionError', error });
+      }
     } else if (msg.type === 'openFile') {
       await openAndPushDocument(msg.filePath, msg.renderMode || 'auto');
     } else if (msg.type === 'getPage' || msg.type === 'getThumbs') {

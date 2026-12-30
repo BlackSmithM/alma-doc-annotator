@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 文件系统、Alma 本地存储和工作区路径。
- * [OUTPUT]: 提供目录读取、搜索和浏览位置恢复。
+ * [OUTPUT]: 提供目录读取、搜索、路径校验和浏览位置恢复。
  * [POS]: 为 main.ts 生成文件树。仅持久化路径和滚动位置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,19 @@ interface TreeNode {
   isDir: boolean;
   ext: string;
   supported: boolean;
+}
+
+export function resolveTreeTarget(root: string, target: string) {
+  if (!path.isAbsolute(target)) throw new Error('文件路径无效');
+  const base = fs.realpathSync(root);
+  const file = fs.realpathSync(target);
+  const relative = path.relative(base, file);
+  if (!relative || relative === '..' || relative.startsWith('../')) {
+    throw new Error('目标不在当前工作区');
+  }
+  const stat = fs.statSync(file);
+  if (!stat.isFile() && !stat.isDirectory()) throw new Error('文件类型无效');
+  return { file, directory: stat.isDirectory() };
 }
 
 export function readDirEntries(dirPath: string): TreeNode[] {

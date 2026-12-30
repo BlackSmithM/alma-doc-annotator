@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!--
 [INPUT]: Alma 主题变量与内联脚本。
-[OUTPUT]: 定义文件树、预览和批注控件。
+[OUTPUT]: 定义文件树、右键菜单、预览和批注控件。
 [POS]: 面板布局。脚本由 main.ts 内联。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 -->
@@ -99,6 +99,20 @@
     display: flex; align-items: center; gap: 6px; padding: 5px 8px;
     border-radius: 6px; cursor: pointer; user-select: none; min-height: 28px;
   }
+  #treeMenu {
+    position: fixed; inset: auto; margin: 0; padding: 4px; max-width: calc(100vw - 12px);
+    max-height: calc(100vh - 12px); border: 1px solid var(--border); border-radius: 10px;
+    color: var(--fg); background: var(--card); box-shadow: 0 5px 20px #0002;
+  }
+  #treeMenu button {
+    width: 100%; padding: 5px 12px; text-align: left; font: inherit; color: inherit;
+    border: 0; background: transparent; border-radius: 6px;
+  }
+  #treeMenu button:is(:hover, :focus-visible) {
+    background: var(--primary); color: var(--primary-fg); outline: none;
+  }
+  #treeMenu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--border); }
+  .tree-row.context-target { background: var(--accent); opacity: 1; }
   .tree-row:hover { background: var(--muted); }
   .tree-row.active { background: var(--accent); color: var(--primary); font-weight: 500; }
   .tree-row.unsupported { opacity: 0.45; cursor: default; }
@@ -425,6 +439,12 @@
     </div>
   </div>
 
+  <div id="treeMenu" popover="manual" tabindex="-1" role="menu" aria-label="打开方式">
+    <button role="menuitem" data-action="open">用默认应用打开</button>
+    <button role="menuitem" data-action="choose">用其他应用程序打开…</button>
+    <hr>
+    <button role="menuitem" data-action="reveal">在 Finder 中显示</button>
+  </div>
   <div id="toast" class="toast"></div>
 </div>
 
